@@ -83,7 +83,7 @@ Read each role. Propose a swap if you want one. Silence = agreed.
 **Video segment:** Overview + Perceive stage + orchestration demo (~2.5 min)
 
 ### Member 2 — Scout / Source Layer
-**Owner:** _____________
+**Owner:** _____Huajie Mao________
 **Owns:**
 - Scout agent — multi-source retrieval (arXiv, Semantic Scholar, OpenAlex, lab RSS)
 - Planning step: agent decides which sources + queries based on user goal
@@ -93,7 +93,7 @@ Read each role. Propose a swap if you want one. Silence = agreed.
 **Video segment:** Action stage + MCP demo (~2 min)
 
 ### Member 3 — Analyst / Synthesizer
-**Owner:** _____________
+**Owner:** ______Sayang Mu_______
 **Owns:**
 - Analyst agent — structured extraction (category, key claim, practitioner takeaway, concepts, relation to prior work)
 - Synthesizer agent — produces digests / concept trackers / comparisons / reading plans
@@ -102,7 +102,7 @@ Read each role. Propose a swap if you want one. Silence = agreed.
 **Video segment:** Reason stage + RAG demo (~2 min)
 
 ### Member 4 — Critic / Guardrails / Evaluation
-**Owner:** _____________
+**Owner:** __Jinkai_Mao__________
 **Owns:**
 - Critic agent — claim-level verification against sources, hallucination flagging, revision trigger
 - **Advanced guardrails** (bonus feature): prompt-injection filtering, PII redaction

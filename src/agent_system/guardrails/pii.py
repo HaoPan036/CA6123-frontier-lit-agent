@@ -1,10 +1,19 @@
-"""PII redaction guardrail.
+"""PII redaction.
 
-Scans text for email addresses, phone numbers, and other personally
-identifiable strings, and returns a redacted copy. Used on user-supplied
-profile text before it is embedded in any prompt.
+# TODO (Member 4): real implementation per STEP 5 brief.
 
-STEP 1 scaffold: interface only. Member 4 fills in in STEP 6.
+Scope (per tech_roadmap): redact emails, phone numbers, social handles
+from user-supplied profile inputs and from logs before they hit
+Langfuse. Until built, this stub returns the input unchanged so the
+pipeline runs end-to-end.
 """
 
-# TODO (STEP 6 / Member 4): implement redact_pii(text: str) -> str.
+from __future__ import annotations
+
+
+def redact_pii(text: str) -> str:
+    """STUB — returns text unchanged. Member 4 fills in real logic."""
+
+    # TODO (Member 4): regex-based redaction for emails / phones / handles
+    # at minimum; consider presidio or a tiny model for harder cases.
+    return text
