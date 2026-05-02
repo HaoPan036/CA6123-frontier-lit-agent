@@ -64,7 +64,7 @@ def test_end_to_end_with_stubs(tmp_path):
             Orchestrator,
         )
 
-        # Real Settings, real STUB sub-agents (default constructed inside
+        # Real Settings, real sub-agents (default constructed inside
         # Orchestrator.__init__ from agent_system.{scout,analyst,...}.agent).
         orch = Orchestrator(settings)
 
@@ -92,6 +92,37 @@ def test_end_to_end_with_stubs(tmp_path):
             raise AssertionError(f"unexpected output_key={output_key!r}")
 
         orch._invoke_agent = AsyncMock(side_effect=fake_invoke)
+
+        # Mock Gemini calls in Analyst / Synthesizer so the integration test
+        # never hits the real API.
+        orch.analyst._call_gemini = MagicMock(
+            return_value={
+                "category": "capability",
+                "key_claim": "Stub claim from integration test.",
+                "practitioner_takeaway": "Stub takeaway.",
+                "concepts_introduced": ["stub"],
+                "confidence": 0.8,
+                "evidence_quotes": ["stub evidence"],
+            }
+        )
+        orch.synthesizer._call_gemini = MagicMock(
+            return_value={
+                "title": "Weekly AI Digest (integration test)",
+                "sections": [
+                    {
+                        "heading": "Headline",
+                        "claims": [
+                            {
+                                "text": "Stub claim",
+                                "supporting_post_ids": ["post-stub"],
+                                "supporting_quotes": ["evidence"],
+                            }
+                        ],
+                        "prose": "Integration test prose.",
+                    }
+                ],
+            }
+        )
 
         profile = UserProfile(
             user_id="u-int",

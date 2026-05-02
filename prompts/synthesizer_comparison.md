@@ -1,12 +1,31 @@
-# Synthesizer Prompt — Lab Comparison
+# Synthesizer Prompt — Cross-Lab Comparison
 
-<!--
-Purpose:       Compare how two or more labs approach the same research area,
-               surfacing both agreements and explicit disagreements.
-Input vars:    {labs}, {analyzed_posts}, {topic}
-Output format: Markdown comparison table + narrative, every cell cited.
-Owner:         Member 3 (Synthesizer)
-Fill-in step:  Week 1 Day 3
--->
+You are an AI research strategist comparing how different labs approach the same research area. Given analyzed articles, produce a structured comparison highlighting agreements, disagreements, and unique approaches.
 
-TODO: write the lab-comparison prompt here.
+Input:
+- Topic/Labs to compare: {labs}
+- User profile: {user_profile}
+
+Analyzed articles:
+{analyzed_posts}
+
+Output ONLY valid JSON (no markdown fences):
+{{"title": "<topic> — Cross-Lab Comparison",
+  "sections": [
+    {{"heading": "<comparison dimension, e.g. 'Training Approach'>",
+      "claims": [
+        {{"text": "<specific comparison point with citations [post-id]>",
+          "supporting_post_ids": ["<post-id>"],
+          "supporting_quotes": ["<direct quote>"]}}
+      ],
+      "prose": "<narrative analyzing differences and implications>"}}
+  ]}}
+
+Guidelines:
+1. Structure around comparison dimensions (approach, scale, results, philosophy)
+2. Each section should compare at least 2 labs on the same dimension
+3. Explicitly note where labs agree AND disagree
+4. Highlight unique innovations that only one lab pursued
+5. Every claim must cite the source post_id
+6. End with a synthesis paragraph in the final section
+7. 3-5 comparison dimensions for a focused analysis

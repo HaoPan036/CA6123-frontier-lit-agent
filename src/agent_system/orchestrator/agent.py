@@ -480,7 +480,7 @@ class Orchestrator:
     ) -> None:
         with trace_span("orchestrator.persist"):
             try:
-                storage_db.save_synthesis(verified)
+                storage_db.save_synthesis(verified, self.settings)
             except Exception:
                 # Storage failure must not kill the run — surface via logs only.
                 logger.exception("Failed to persist VerifiedSynthesis")
@@ -494,7 +494,7 @@ class Orchestrator:
                 "logged_at": datetime.now(timezone.utc).isoformat(),
             }
             try:
-                storage_db.save_user_feedback(feedback_record)
+                storage_db.save_user_feedback(feedback_record, self.settings)
             except Exception:
                 logger.exception("Failed to persist user_feedback row")
 
