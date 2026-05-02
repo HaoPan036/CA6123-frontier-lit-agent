@@ -121,3 +121,40 @@ def test_more_than_one_unsupported_triggers_revision():
 
     assert report.num_unsupported == 2
     assert report.revision_needed is True
+
+
+from agent_system.critic.source_trust import score_source
+
+
+def test_official_lab_source_high_trust():
+    result = score_source(
+        source="Anthropic",
+        url="https://www.anthropic.com/news/example",
+        published_at="2026-05-01",
+        content_type="blog",
+    )
+
+    assert result.score == 5
+    assert "official" in result.reason.lower()
+
+
+def test_arxiv_source_mid_high_trust():
+    result = score_source(
+        source="arXiv",
+        url="https://arxiv.org/abs/1234.5678",
+        published_at="2026-05-01",
+        content_type="paper",
+    )
+
+    assert result.score >= 4
+
+
+def test_missing_metadata_lowers_trust():
+    result = score_source(
+        source="Unknown newsletter",
+        url="",
+        published_at="",
+        content_type="blog",
+    )
+
+    assert result.score <= 2
