@@ -1,102 +1,357 @@
+"""Scout agent — multi-source literature retrieval.
+
+Implements the interface expected by the Orchestrator:
+    Scout(settings) -> plan_sources(goal, profile) -> SourcePlan
+                     -> fetch(source_plan) -> list[RawPost]
+
+Uses RSS feeds (feedparser), web fetch (requests + bs4), and Semantic
+Scholar / OpenAlex APIs.  No google.generativeai dependency — the Scout
+runs as a plain-Python sub-agent driven by the Orchestrator.
 """
-Core implementation of the Scout Agent.
-This Agent is responsible for creating a literature search plan based on a user's goal,
-executing that plan, and returning the deduplicated results.
-"""
-import os
+
+from __future__ import annotations
+
+import hashlib
 import json
 import logging
-from typing import List, Dict, Any, Callable
+import re
+from datetime import date, datetime, timedelta
+from typing import Any, Optional
 
-import google.generativeai as genai
-from dotenv import load_dotenv
+from agent_system.config import Settings, get_settings
+from agent_system.schemas import RawPost, SourcePlan, UserProfile, now_iso
 
-from agent_system.schemas import RawPost, UserProfile
-from agent_system.scout import tools
-from agent_system.scout.prompts import SCOUT_SYSTEM_PROMPT
+logger = logging.getLogger(__name__)
 
-load_dotenv(dotenv_path='.env.example')
+# ---------------------------------------------------------------------------
+# Source registry
+# ---------------------------------------------------------------------------
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+RSS_FEEDS: dict[str, str] = {
+    "anthropic": "https://www.anthropic.com/rss.xml",
+    "openai": "https://openai.com/blog/rss.xml",
+    "deepmind": "https://deepmind.google/discover/blog/rss.xml",
+    "google_research": "https://research.google/blog/rss/",
+    "meta_ai": "https://ai.meta.com/blog/rss/",
+    "hugging_face": "https://huggingface.co/blog/feed.xml",
+}
 
-class ScoutAgent:
-    """
-    Scout Agent: Responsible for the "Perceive" step - finding and fetching relevant literature.
-    """
-    def __init__(self, model_name: str = "gemini-1.5-flash"):
-        api_key = os.getenv("GOOGLE_API_KEY")
-        if not api_key:
-            raise ValueError("GOOGLE_API_KEY not found in environment variables.")
-        genai.configure(api_key=api_key)
-        
-        self.model = genai.GenerativeModel(model_name)
-        self.tools: Dict[str, Callable] = {
-            "url_fetch": tools.url_fetch,
-            "rss_fetch": tools.rss_fetch,
-            "arxiv_search": tools.arxiv_search,
-            "semanticscholar_search": tools.semanticscholar_search,
-            "openalex_search": tools.openalex_search,
-            "google_scholar_search": tools.google_scholar_search,
-        }
-        logging.info(f"ScoutAgent initialized with model '{model_name}' and tools: {list(self.tools.keys())}")
+# Sources that must be queried via REST API instead of RSS
+API_SOURCES: set[str] = {"arxiv_cs_ai", "semantic_scholar", "openalex"}
 
-    def _generate_plan(self, goal: str, user_profile: UserProfile) -> List[Dict[str, Any]]:
-        """
-        Generates a tool-calling plan using the LLM.
-        """
-        prompt = f"{SCOUT_SYSTEM_PROMPT}\n\nUser Goal: \"{goal}\"\nUser Profile Interests: {user_profile.interests}"
-        
-        try:
-            response = self.model.generate_content(prompt)
-            # Clean and parse the JSON returned by the LLM
-            plan_text = response.text.strip().replace("```json", "").replace("```", "")
-            plan_data = json.loads(plan_text)
-            logging.info(f"Generated plan: {plan_data}")
-            return plan_data.get("plan", [])
-        except (json.JSONDecodeError, AttributeError, ValueError) as e:
-            logging.error(f"Failed to generate or parse a valid plan: {e}. Response was: {response.text}")
-            return []
+ALL_SOURCES: list[str] = list(RSS_FEEDS) + list(API_SOURCES)
 
-    def _execute_plan(self, plan: List[Dict[str, Any]]) -> List[RawPost]:
-        """Executes each tool call in the plan."""
-        all_posts = []
-        for step in plan:
-            tool_name = step.get("tool_name")
-            params = step.get("parameters", {})
-            
-            if tool_name in self.tools:
-                try:
-                    logging.info(f"Executing tool: {tool_name} with params: {params}")
-                    result = self.tools[tool_name](**params)
-                    if isinstance(result, list):
-                        all_posts.extend(result)
-                    elif isinstance(result, RawPost):
-                        all_posts.append(result)
-                except Exception as e:
-                    logging.error(f"Error executing tool {tool_name}: {e}")
-            else:
-                logging.warning(f"Tool '{tool_name}' not found.")
-        return all_posts
 
-    def run(self, goal: str, user_profile: UserProfile) -> List[RawPost]:
-        """
-        The main execution flow of the Scout Agent.
-        1. Generate Plan
-        2. Execute Plan
-        3. Deduplicate
-        4. Return Results
-        """
-        logging.info(f"ScoutAgent running for goal: '{goal}'")
-        plan = self._generate_plan(goal, user_profile)
-        
-        if not plan:
-            logging.warning("No plan generated. ScoutAgent will not proceed.")
-            return []
-            
-        raw_posts = self._execute_plan(plan)
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 
-        # Deduplicate posts based on post_id, which is a stable hash
-        unique_posts = list({post.post_id: post for post in raw_posts}.values())
-        logging.info(f"ScoutAgent finished. Found {len(raw_posts)} posts, returning {len(unique_posts)} unique posts.")
-        
-        return unique_posts
+
+def _post_id(source: str, url: str) -> str:
+    return hashlib.sha256(f"{source}:{url}".encode()).hexdigest()[:16]
+
+
+def _hash_content(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _fetch_page(url: str) -> str:
+    """Return page text, or empty string on failure."""
+
+    import requests
+
+    try:
+        resp = requests.get(url, timeout=15, headers={"User-Agent": "FrontierLitAgent/1.0"})
+        resp.raise_for_status()
+        return resp.text
+    except Exception as exc:
+        logger.warning("fetch %s failed: %s", url, exc)
+        return ""
+
+
+def _html_to_text(html: str) -> str:
+    """Crude HTML → plain text (no bs4 dependency required)."""
+
+    try:
+        from bs4 import BeautifulSoup
+
+        soup = BeautifulSoup(html, "html.parser")
+        for tag in soup(["script", "style", "nav", "footer", "header"]):
+            tag.decompose()
+        return soup.get_text(separator="\n", strip=True)
+    except ImportError:
+        # fallback: strip tags with regex
+        return re.sub(r"<[^>]+>", " ", html)
+
+
+# ---------------------------------------------------------------------------
+# RSS fetching
+# ---------------------------------------------------------------------------
+
+
+def _fetch_rss(source_id: str, since: Optional[date] = None) -> list[RawPost]:
+    """Fetch recent entries from an RSS feed."""
+
+    import feedparser
+
+    url = RSS_FEEDS.get(source_id)
+    if url is None:
+        return []
+
+    logger.info("RSS fetch: %s (%s)", source_id, url)
+    feed = feedparser.parse(url)
+    posts: list[RawPost] = []
+
+    for entry in feed.entries[:20]:
+        link = getattr(entry, "link", "")
+        title = getattr(entry, "title", "Untitled")
+        published_parsed = getattr(entry, "published_parsed", None)
+        if published_parsed:
+            published_dt = datetime(*published_parsed[:6])
+        else:
+            published_dt = datetime.now()
+        if since and published_dt.date() < since:
+            continue
+
+        # fetch the actual page content
+        html = _fetch_page(link)
+        content = _html_to_text(html) if html else getattr(entry, "summary", "")
+
+        if not content:
+            continue
+
+        authors = []
+        if hasattr(entry, "authors"):
+            authors = [a.get("name", "") for a in entry.authors if a.get("name")]
+
+        posts.append(
+            RawPost(
+                post_id=_post_id(source_id, link),
+                source=source_id,
+                url=link,
+                title=title,
+                authors=authors,
+                published_at=published_dt.isoformat(),
+                content=content[:8000],
+                content_type="blog",
+                raw_html_hash=_hash_content(html) if html else "",
+            )
+        )
+
+    logger.info("RSS %s: %d posts", source_id, len(posts))
+    return posts
+
+
+# ---------------------------------------------------------------------------
+# API-based sources
+# ---------------------------------------------------------------------------
+
+
+def _fetch_arxiv(query: str, max_results: int = 10) -> list[RawPost]:
+    """Search arXiv via its public API (no library needed)."""
+
+    import urllib.parse
+    import xml.etree.ElementTree as ET
+
+    params = urllib.parse.urlencode(
+        {"search_query": f"all:{query}", "start": 0, "max_results": max_results}
+    )
+    url = f"http://export.arxiv.org/api/query?{params}"
+    xml_text = _fetch_page(url)
+    if not xml_text:
+        return []
+
+    ns = {"atom": "http://www.w3.org/2005/Atom"}
+    root = ET.fromstring(xml_text)
+    posts: list[RawPost] = []
+
+    for entry in root.findall("atom:entry", ns):
+        eid = entry.findtext("atom:id", "", ns)
+        title = entry.findtext("atom:title", "", ns).strip().replace("\n", " ")
+        summary = entry.findtext("atom:summary", "", ns).strip()
+        published = entry.findtext("atom:published", "", ns)
+        authors = [
+            a.findtext("atom:name", "", ns)
+            for a in entry.findall("atom:author", ns)
+        ]
+
+        posts.append(
+            RawPost(
+                post_id=_post_id("arxiv", eid),
+                source="arxiv",
+                url=eid,
+                title=title,
+                authors=authors,
+                published_at=published,
+                content=summary,
+                content_type="paper",
+            )
+        )
+
+    logger.info("arXiv '%s': %d results", query, len(posts))
+    return posts
+
+
+def _fetch_semantic_scholar(query: str, max_results: int = 10) -> list[RawPost]:
+    """Search Semantic Scholar's public API."""
+
+    import requests
+
+    try:
+        resp = requests.get(
+            "https://api.semanticscholar.org/graph/v1/paper/search",
+            params={"query": query, "limit": max_results, "fields": "title,abstract,authors,year,url"},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:
+        logger.warning("Semantic Scholar failed: %s", exc)
+        return []
+
+    posts: list[RawPost] = []
+    for item in data.get("data", []):
+        abstract = item.get("abstract") or ""
+        if not abstract:
+            continue
+        url = item.get("url", "")
+        authors = [a["name"] for a in item.get("authors", [])]
+        year = item.get("year") or ""
+
+        posts.append(
+            RawPost(
+                post_id=_post_id("semantic_scholar", url or item.get("paperId", "")),
+                source="semantic_scholar",
+                url=url,
+                title=item.get("title", ""),
+                authors=authors,
+                published_at=f"{year}-01-01" if year else "",
+                content=abstract,
+                content_type="paper",
+            )
+        )
+
+    logger.info("Semantic Scholar '%s': %d results", query, len(posts))
+    return posts
+
+
+def _fetch_openalex(query: str, max_results: int = 10) -> list[RawPost]:
+    """Search OpenAlex REST API."""
+
+    import requests
+
+    try:
+        resp = requests.get(
+            "https://api.openalex.org/works",
+            params={"search": query, "per_page": max_results, "mailto": "demo@example.com"},
+            timeout=15,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:
+        logger.warning("OpenAlex failed: %s", exc)
+        return []
+
+    posts: list[RawPost] = []
+    for item in data.get("results", []):
+        # reconstruct abstract from inverted index
+        inv_idx = item.get("abstract_inverted_index")
+        if inv_idx:
+            max_idx = max((max(ids) for ids in inv_idx.values() if ids), default=0)
+            words = [""] * (max_idx + 1)
+            for word, indices in inv_idx.items():
+                for i in indices:
+                    words[i] = word
+            abstract = " ".join(w for w in words if w)
+        else:
+            abstract = ""
+        if not abstract:
+            continue
+
+        url = item.get("doi") or item.get("id", "")
+        authors = [a["author"]["display_name"] for a in item.get("authorships", [])]
+
+        posts.append(
+            RawPost(
+                post_id=_post_id("openalex", url),
+                source="openalex",
+                url=url,
+                title=item.get("display_name", ""),
+                authors=authors,
+                published_at=item.get("publication_date", ""),
+                content=abstract[:4000],
+                content_type="paper",
+            )
+        )
+
+    logger.info("OpenAlex '%s': %d results", query, len(posts))
+    return posts
+
+
+# ---------------------------------------------------------------------------
+# Scout class (Orchestrator-compatible interface)
+# ---------------------------------------------------------------------------
+
+FETCHERS: dict[str, Any] = {
+    "arxiv_cs_ai": _fetch_arxiv,
+    "semantic_scholar": _fetch_semantic_scholar,
+    "openalex": _fetch_openalex,
+}
+
+
+class Scout:
+    """Retrieval agent — the Orchestrator calls ``plan_sources`` then ``fetch``."""
+
+    def __init__(self, settings: Optional[Settings] = None) -> None:
+        self.settings = settings if settings is not None else get_settings()
+
+    # ---- interface expected by Orchestrator --------------------------------
+
+    def plan_sources(self, user_goal: str, profile: UserProfile) -> SourcePlan:
+        """Simple heuristic planner — no LLM call required."""
+
+        keywords = self._extract_keywords(user_goal)
+        return SourcePlan(
+            sources_to_query=list(RSS_FEEDS)[:3] + ["arxiv_cs_ai", "semantic_scholar"],
+            time_window_days=14,
+            filter_keywords=keywords,
+            max_posts=15,
+        )
+
+    def fetch(self, plan: SourcePlan) -> list[RawPost]:
+        """Execute the source plan and return deduplicated posts."""
+
+        since = date.today() - timedelta(days=plan.time_window_days)
+        all_posts: list[RawPost] = []
+        query = " ".join(plan.filter_keywords) or "AI agent"
+
+        for source in plan.sources_to_query[:plan.max_posts]:
+            try:
+                if source in RSS_FEEDS:
+                    all_posts.extend(_fetch_rss(source, since=since))
+                elif source in FETCHERS:
+                    all_posts.extend(FETCHERS[source](query, max_results=5))
+                else:
+                    logger.warning("unknown source: %s", source)
+            except Exception as exc:
+                logger.error("source %s failed: %s", source, exc)
+
+        # deduplicate
+        seen: dict[str, RawPost] = {}
+        for p in all_posts:
+            if p.post_id not in seen:
+                seen[p.post_id] = p
+
+        result = list(seen.values())[:plan.max_posts]
+        logger.info("Scout.fetch: %d posts (deduped from %d)", len(result), len(all_posts))
+        return result
+
+    # ---- helpers -----------------------------------------------------------
+
+    @staticmethod
+    def _extract_keywords(text: str) -> list[str]:
+        """Pull meaningful words from user goal for source filtering."""
+
+        stop = {"the", "a", "an", "is", "are", "what", "how", "latest", "new", "recent", "and", "or", "of", "in", "for", "to", "from", "with", "on", "about"}
+        words = re.findall(r"[a-zA-Z]{3,}", text.lower())
+        return [w for w in words if w not in stop][:8]
