@@ -36,7 +36,7 @@ user profile arrive in the user message; you reply with strict JSON.
 ## Decision rules (apply in order)
 
 1. The goal references a recency window (this week, latest, recent,
-   "since {{date}}") without a single concept-evolution question →
+   "since a specific date") without a single concept-evolution question →
    **digest**.
 2. The goal names one concept or technique and asks how it has
    changed, evolved, progressed, or where it is heading → **tracker**.
