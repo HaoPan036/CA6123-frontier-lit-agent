@@ -28,10 +28,9 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 RSS_FEEDS: dict[str, str] = {
-    "anthropic": "https://www.anthropic.com/rss.xml",
     "openai": "https://openai.com/blog/rss.xml",
-    "deepmind": "https://deepmind.google/discover/blog/rss.xml",
-    "google_research": "https://research.google/blog/rss/",
+    "deepmind": "https://deepmind.google/blog/rss.xml",
+    "google_research": "https://blog.research.google/feeds/posts/default",
     "meta_ai": "https://ai.meta.com/blog/rss/",
     "hugging_face": "https://huggingface.co/blog/feed.xml",
 }
@@ -102,7 +101,7 @@ def _fetch_rss(source_id: str, since: Optional[date] = None) -> list[RawPost]:
     feed = feedparser.parse(url)
     posts: list[RawPost] = []
 
-    for entry in feed.entries[:20]:
+    for entry in feed.entries[:5]:
         link = getattr(entry, "link", "")
         title = getattr(entry, "title", "Untitled")
         published_parsed = getattr(entry, "published_parsed", None)
@@ -113,9 +112,12 @@ def _fetch_rss(source_id: str, since: Optional[date] = None) -> list[RawPost]:
         if since and published_dt.date() < since:
             continue
 
-        # fetch the actual page content
-        html = _fetch_page(link)
-        content = _html_to_text(html) if html else getattr(entry, "summary", "")
+        # use RSS summary first, only fetch full page if empty
+        content = getattr(entry, "summary", "")
+        html = ""
+        if not content:
+            html = _fetch_page(link)
+            content = _html_to_text(html) if html else ""
 
         if not content:
             continue
@@ -312,10 +314,10 @@ class Scout:
 
         keywords = self._extract_keywords(user_goal)
         return SourcePlan(
-            sources_to_query=list(RSS_FEEDS)[:3] + ["arxiv_cs_ai", "semantic_scholar"],
+            sources_to_query=["openai", "deepmind", "hugging_face", "arxiv_cs_ai"],
             time_window_days=14,
             filter_keywords=keywords,
-            max_posts=15,
+            max_posts=20,
         )
 
     def fetch(self, plan: SourcePlan) -> list[RawPost]:
@@ -325,7 +327,7 @@ class Scout:
         all_posts: list[RawPost] = []
         query = " ".join(plan.filter_keywords) or "AI agent"
 
-        for source in plan.sources_to_query[:plan.max_posts]:
+        for source in plan.sources_to_query:
             try:
                 if source in RSS_FEEDS:
                     all_posts.extend(_fetch_rss(source, since=since))
