@@ -11,6 +11,7 @@ The ``revise`` method accepts Critic notes and re-generates the draft.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from agent_system.config import Settings, get_settings
@@ -83,13 +84,18 @@ class Synthesizer:
         posts_text = _format_posts(posts)
         profile_text = _format_profile(profile)
 
+        now = datetime.now(timezone.utc)
+        window_days = 7
+        window_start = now - timedelta(days=window_days)
+        date_range = f"{window_start.date().isoformat()} to {now.date().isoformat()}"
+
         template_vars: dict[str, str] = {
             "analyzed_posts": posts_text,
             "user_profile": profile_text,
-            "date_range": "recent",
+            "date_range": date_range,
             "concept": profile.interests[0] if profile.interests else "AI",
             "labs": ", ".join(sorted({p.category for p in posts})),
-            "timeline_window": "recent",
+            "timeline_window": date_range,
             "learning_goal": ", ".join(profile.interests),
             "already_read_ids": ", ".join(profile.reading_history[:10]),
         }

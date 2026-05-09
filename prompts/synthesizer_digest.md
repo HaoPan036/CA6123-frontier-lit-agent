@@ -10,7 +10,7 @@ Analyzed articles:
 {analyzed_posts}
 
 Output ONLY valid JSON (no markdown fences):
-{{"title": "<descriptive digest title with date>",
+{{"title": "<descriptive digest title that uses the Date range above verbatim; do NOT invent or guess a date from the article content>",
   "sections": [
     {{"heading": "<theme name>",
       "claims": [
