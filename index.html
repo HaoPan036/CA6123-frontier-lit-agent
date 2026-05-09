@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agent Search UI</title>
+    <style>
+        :root {
+            --bg-main: #131314;
+            --bg-sidebar: #1e1f20;
+            --text-primary: #e3e3e3;
+            --text-secondary: #c4c7c5;
+            --accent: #a8c7fa;
+            --border-color: #333;
+            --hover-bg: #282a2c;
+            --user-msg-bg: #2a2b2e;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { display: flex; height: 100vh; background-color: var(--bg-main); color: var(--text-primary); }
+        
+        /* Sidebar Styles */
+        #sidebar {
+            width: 280px; background-color: var(--bg-sidebar); border-right: 1px solid var(--border-color);
+            display: flex; flex-direction: column; padding: 15px;
+        }
+        #new-chat-btn {
+            background-color: transparent; border: 1px solid var(--border-color); color: var(--text-primary);
+            padding: 12px; border-radius: 8px; cursor: pointer; font-size: 16px; margin-bottom: 20px; transition: 0.2s;
+        }
+        #new-chat-btn:hover { background-color: var(--hover-bg); }
+        
+        .chat-list { flex: 1; overflow-y: auto; }
+        .chat-item {
+            display: flex; justify-content: space-between; align-items: center; padding: 10px; 
+            margin-bottom: 5px; border-radius: 8px; cursor: pointer; font-size: 14px;
+        }
+        .chat-item:hover, .chat-item.active { background-color: var(--hover-bg); }
+        .chat-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-right: 10px; }
+        .chat-actions { display: none; gap: 8px; }
+        .chat-item:hover .chat-actions { display: flex; }
+        .action-btn { background: none; border: none; color: var(--text-secondary); cursor: pointer; font-size: 14px;}
+        .action-btn:hover { color: var(--accent); }
+        .pinned-icon { color: var(--accent); font-size: 12px; margin-right: 5px; }
+
+        /* Main Content Styles */
+        #main-content { flex: 1; display: flex; flex-direction: column; position: relative;}
+        #chat-history { flex: 1; overflow-y: auto; padding: 40px; display: flex; flex-direction: column; gap: 20px; }
+        
+        .message { max-width: 80%; padding: 15px 20px; border-radius: 12px; line-height: 1.6; font-size: 15px; }
+        .message.user { align-self: flex-end; background-color: var(--user-msg-bg); }
+        .message.bot { align-self: flex-start; background-color: transparent; border: 1px solid var(--border-color); white-space: pre-wrap; }
+        
+        /* Input Area Styles */
+        #input-area {
+            padding: 20px 40px; display: flex; justify-content: center;
+        }
+        .input-container {
+            width: 100%; max-width: 800px; display: flex; background-color: var(--bg-sidebar); 
+            border-radius: 24px; padding: 8px 16px; align-items: center; border: 1px solid var(--border-color);
+        }
+        #user-input {
+            flex: 1; background: transparent; border: none; color: var(--text-primary);
+            padding: 10px; font-size: 16px; outline: none;
+        }
+        #send-btn {
+            background: none; border: none; color: var(--text-secondary); cursor: pointer; padding: 10px;
+            display: flex; align-items: center; justify-content: center;
+        }
+        #send-btn:hover { color: var(--accent); }
+        #send-btn svg { width: 24px; height: 24px; fill: currentColor; }
+        
+        /* Loading Indicator */
+        .loading { display: none; align-self: flex-start; color: var(--text-secondary); font-size: 14px; font-style: italic; padding: 10px 20px;}
+    </style>
+</head>
+<body>
+
+    <!-- Sidebar -->
+    <div id="sidebar">
+        <button id="new-chat-btn" onclick="createNewChat()">+ New Chat</button>
+        <div id="chat-list" class="chat-list">
+            <!-- Chat items injected here via JS -->
+        </div>
+    </div>
+
+    <!-- Main Chat Area -->
+    <div id="main-content">
+        <div id="chat-history">
+            <!-- Messages injected here via JS -->
+        </div>
+        <div class="loading" id="loading-indicator">Agent is searching literature and thinking...</div>
+        <div id="input-area">
+            <div class="input-container">
+                <input type="text" id="user-input" placeholder="Ask anything to your agent..." onkeypress="handleKeyPress(event)">
+                <button id="send-btn" onclick="sendMessage()">
+                    <svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"></path></svg>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentChatId = null;
+
+        // Initial load
+        window.onload = async () => {
+            await loadChats();
+        };
+
+        // Load sidebar chat list
+        async function loadChats() {
+            const res = await fetch('/api/chats');
+            const chats = await res.json();
+            const chatListDiv = document.getElementById('chat-list');
+            chatListDiv.innerHTML = '';
+
+            chats.forEach(chat => {
+                const chatDiv = document.createElement('div');
+                chatDiv.className = `chat-item ${chat.id === currentChatId ? 'active' : ''}`;
+                chatDiv.onclick = () => selectChat(chat.id);
+
+                const titleSpan = document.createElement('span');
+                titleSpan.className = 'chat-title';
+                titleSpan.innerHTML = (chat.is_pinned ? `<span class="pinned-icon">★</span>` : '') + chat.title;
+
+                const actionsDiv = document.createElement('div');
+                actionsDiv.className = 'chat-actions';
+                
+                const pinBtn = document.createElement('button');
+                pinBtn.className = 'action-btn';
+                pinBtn.innerHTML = chat.is_pinned ? 'Unpin' : 'Pin';
+                pinBtn.onclick = (e) => { e.stopPropagation(); togglePin(chat.id); };
+                
+                const delBtn = document.createElement('button');
+                delBtn.className = 'action-btn';
+                delBtn.innerHTML = 'Del';
+                delBtn.onclick = (e) => { e.stopPropagation(); deleteChat(chat.id); };
+
+                actionsDiv.appendChild(pinBtn);
+                actionsDiv.appendChild(delBtn);
+
+                chatDiv.appendChild(titleSpan);
+                chatDiv.appendChild(actionsDiv);
+                chatListDiv.appendChild(chatDiv);
+            });
+        }
+
+        // Load chat history when a chat is clicked
+        async function selectChat(chatId) {
+            currentChatId = chatId;
+            document.getElementById('chat-history').innerHTML = '';
+            await loadChats(); // Reload to update active style
+            
+            const res = await fetch(`/api/chats/${chatId}`);
+            const messages = await res.json();
+            
+            messages.forEach(msg => {
+                appendMessageToUI(msg.role, msg.content);
+            });
+        }
+
+        // Create a new chat
+        async function createNewChat() {
+            const res = await fetch('/api/chats', { method: 'POST' });
+            const newChat = await res.json();
+            currentChatId = newChat.id;
+            document.getElementById('chat-history').innerHTML = '';
+            await loadChats();
+        }
+
+        // Delete chat
+        async function deleteChat(chatId) {
+            if(confirm("Are you sure you want to delete this chat?")) {
+                await fetch(`/api/chats/${chatId}`, { method: 'DELETE' });
+                if (currentChatId === chatId) {
+                    currentChatId = null;
+                    document.getElementById('chat-history').innerHTML = '';
+                }
+                await loadChats();
+            }
+        }
+
+        // Toggle pin/unpin chat
+        async function togglePin(chatId) {
+            await fetch(`/api/chats/${chatId}/pin`, { method: 'PUT' });
+            await loadChats();
+        }
+
+        // Send message
+        async function sendMessage() {
+            const inputEl = document.getElementById('user-input');
+            const text = inputEl.value.trim();
+            if (!text) return;
+
+            // Create a new chat if none is selected
+            if (!currentChatId) {
+                await createNewChat();
+            }
+
+            // Update UI with user message
+            appendMessageToUI('user', text);
+            inputEl.value = '';
+            
+            // Show loading indicator
+            document.getElementById('loading-indicator').style.display = 'block';
+
+            // Request backend
+            try {
+                const res = await fetch(`/api/chats/${currentChatId}/messages`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ content: text })
+                });
+                const data = await res.json();
+                
+                // Update UI with bot message
+                appendMessageToUI('bot', data.content);
+                
+                // Refresh sidebar list (title might have updated)
+                await loadChats();
+            } catch (err) {
+                appendMessageToUI('bot', '[Error] Failed to communicate with the Agent backend.');
+            } finally {
+                document.getElementById('loading-indicator').style.display = 'none';
+            }
+        }
+
+        // Append message bubble to UI
+        function appendMessageToUI(role, text) {
+            const chatHistory = document.getElementById('chat-history');
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `message ${role}`;
+            msgDiv.textContent = text;
+            chatHistory.appendChild(msgDiv);
+            chatHistory.scrollTop = chatHistory.scrollHeight; // Scroll to bottom
+        }
+
+        // Support Enter key to send
+        function handleKeyPress(e) {
+            if (e.key === 'Enter') {
+                sendMessage();
+            }
+        }
+    </script>
+</body>
+</html>
